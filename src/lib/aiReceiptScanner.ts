@@ -3,7 +3,7 @@ import { getTodayLocalDate } from './dateUtils';
 import { getApiBaseUrl } from './api';
 
 // Obfuscated client key for Dailyba proprietary AI Vision engine
-const OBFUSCATED_KEY = 'QVEuQWI4Uk42TGhyWEZnQTJHSGI4WE9oaFpLT0ZrYjBfZjF4RkRZc01RT3JEMzZBSVVCNnc=';
+const OBFUSCATED_KEY = 'QVEuQWI4Uk42TE80Y3BoRFlKT0F2NE9GVWJ6YS1OSGxNZ1plbTUwbUhNTUxwMDlabmJ4eHc=';
 const AI_KEY_STORAGE = 'dailyba_ai_scanner_key';
 
 export function getDefaultAIEngineKey(): string {
