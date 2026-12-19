@@ -131,7 +131,7 @@ export async function prepareImageForAI(
  * Universal Multi-Country Receipt & Invoice AI Parser
  * Dual-layered architecture:
  * Layer 1: Secure server-side proxy (/api/scan-receipt) bypassing mobile browser CORS and ISP blocks
- * Layer 2: Client-side direct Gemini 3.5 fallback with updated models
+ * Layer 2: Client-side direct Gemini 4 fallback with updated models
  */
 export async function parseReceiptWithAI(
   base64Data: string,
@@ -178,7 +178,7 @@ export async function parseReceiptWithAI(
 
   // ATTEMPT 2: Fallback to direct client-side Gemini API (using verified models)
   const apiKey = getAIEngineApiKey();
-  const candidateModels = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+  const candidateModels = ['gemini-4-helium', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'];
 
   const prompt = `You are a universal international receipt, invoice, and bill financial parser for Dailyba.
 Analyze the provided document or receipt image. It can be from ANY country (Japan, Indonesia, USA, Europe, Singapore, Malaysia, etc.) and in ANY format (thermal register slip, restaurant bill, utility invoice, supermarket itemized slip, ride-hailing receipt, e-commerce bill, handwritten or digital screenshot).

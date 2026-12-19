@@ -1,8 +1,72 @@
 const express = require('express');
 const router = express.Router();
+const { getFallbackConfig, callFallbackChat, parseJsonLoose, coerceAmount } = require('./aiProviders');
 
-// Built-in fallback AI Vision key for Dailyba
-const DEFAULT_KEY = Buffer.from('QVEuQWI4Uk42TGhyWEZnQTJHSGI4WE9oaFpLT0ZrYjBfZjF4RkRZc01RT3JEMzZBSVVCNnc=', 'base64').toString('utf-8');
+// Gemini 4 helium is the current vision model; the 3.5 flash pair stays as same-provider fallbacks.
+const GEMINI_MODELS = ['gemini-4-helium', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'];
+// The web client aborts this request after 25s, so the whole handler must answer before that.
+const REQUEST_BUDGET_MS = 22000;
+const GEMINI_TIMEOUT_MS = 10000;
+const FALLBACK_TIMEOUT_MS = 15000;
+
+async function callGeminiVision({ apiKey, model, prompt, base64, mimeType, timeoutMs }) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const apiRes = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{
+            parts: [
+              { text: prompt },
+              { inlineData: { mimeType, data: base64 } }
+            ]
+          }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: 'application/json'
+          }
+        })
+      }
+    );
+
+    if (!apiRes.ok) {
+      const errData = await apiRes.json().catch(() => ({}));
+      throw new Error(errData?.error?.message || `AI error HTTP ${apiRes.status}`);
+    }
+
+    const data = await apiRes.json();
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) throw new Error('No candidate content returned');
+    return rawText;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function normalizeReceipt(parsed, fallbackCurrency) {
+  const amount = Math.abs(coerceAmount(parsed?.amount)) || 0;
+  const merchant = typeof parsed?.merchant === 'string' ? parsed.merchant.trim() : '';
+  const itemsSummary = typeof parsed?.itemsSummary === 'string' ? parsed.itemsSummary.trim() : '';
+
+  return {
+    amount,
+    currency: parsed?.currency || fallbackCurrency,
+    date: parsed?.date || null,
+    category: parsed?.category || 'food_drinks',
+    source: parsed?.source || 'cash',
+    merchant,
+    itemsSummary,
+    note: (typeof parsed?.note === 'string' && parsed.note.trim())
+      || (merchant ? `${merchant}${itemsSummary ? ` - ${itemsSummary}` : ''}` : 'Receipt scan'),
+    confidence: Math.min(1, Math.max(0, Number(parsed?.confidence) || 0.95))
+  };
+}
 
 router.post('/scan-receipt', async (req, res) => {
   try {
@@ -11,8 +75,14 @@ router.post('/scan-receipt', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Image base64 data is required' });
     }
 
-    const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || DEFAULT_KEY;
-    const candidateModels = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+    const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+    const fallback = getFallbackConfig();
+    if (!apiKey && !fallback.enabled) {
+      return res.status(500).json({
+        success: false,
+        message: 'Layanan scan receipt memerlukan konfigurasi GEMINI_API_KEY atau AI_FALLBACK_API_KEY di server environment.'
+      });
+    }
 
     const prompt = `You are a universal international receipt, invoice, and bill financial parser for Dailyba.
 Analyze the provided document or receipt image. It can be from ANY country (Japan, Indonesia, USA, Europe, Singapore, Malaysia, etc.) and in ANY format (thermal register slip, restaurant bill, utility invoice, supermarket itemized slip, ride-hailing receipt, e-commerce bill, handwritten or digital screenshot).
@@ -49,6 +119,7 @@ Total Amount Extraction Rules:
 - Identify the FINAL GRAND TOTAL paid by the consumer (after all taxes, discounts, service charges, VAT/PPN/GST).
 - Disregard subtotals, change given (kembalian, お釣り), or points earned.
 - Handle decimal & thousand separators correctly according to locale (e.g. "150.000" in Indonesia is 150000; "1,500" in Japan/US is 1500).
+- Return "amount" as a plain integer with no separators (e.g. 150000, not "150.000").
 - Must be a positive numeric value.
 
 Date Extraction:
@@ -91,60 +162,59 @@ Language Requirements:
 - For "merchant": Store native name (e.g. 「イトーヨーカドー」, 「セブン-イレブン」, 「ファミリーマート」, 「スギ薬局」, 「ダイソー」).
 - For "note": Format as "[Merchant] - [ItemsSummary]".`;
 
+    const startedAt = Date.now();
+    const remainingBudget = () => REQUEST_BUDGET_MS - (Date.now() - startedAt);
     let lastError = null;
-    for (const model of candidateModels) {
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 25000);
 
-        const apiRes = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{
-              parts: [
-                { text: prompt },
-                { inlineData: { mimeType, data: base64 } }
+    if (apiKey) {
+      for (const model of GEMINI_MODELS) {
+        const budget = Math.min(GEMINI_TIMEOUT_MS, remainingBudget());
+        if (budget < 1500) break;
+
+        try {
+          const rawText = await callGeminiVision({ apiKey, model, prompt, base64, mimeType, timeoutMs: budget });
+          const parsed = parseJsonLoose(rawText);
+          return res.json({
+            success: true,
+            provider: 'gemini',
+            model,
+            data: normalizeReceipt(parsed, currency)
+          });
+        } catch (e) {
+          lastError = e;
+          console.warn(`[ReceiptScanAPI] Gemini ${model} failed: ${e.message}`);
+        }
+      }
+    }
+
+    if (fallback.enabled) {
+      const budget = Math.min(FALLBACK_TIMEOUT_MS, remainingBudget());
+      if (budget > 2000) {
+        try {
+          const { text, model } = await callFallbackChat({
+            messages: [{
+              role: 'user',
+              content: [
+                { type: 'text', text: prompt },
+                { type: 'image_url', image_url: { url: `data:${mimeType};base64,${base64}` } }
               ]
             }],
-            generationConfig: {
-              temperature: 0.1,
-              responseMimeType: 'application/json'
-            }
-          }),
-          signal: controller.signal
-        });
-        clearTimeout(timeoutId);
-
-        if (!apiRes.ok) {
-          const errData = await apiRes.json().catch(() => ({}));
-          throw new Error(errData?.error?.message || `AI error HTTP ${apiRes.status}`);
+            temperature: 0.1,
+            maxTokens: 1500,
+            timeoutMs: budget
+          });
+          const parsed = parseJsonLoose(text);
+          console.info(`[ReceiptScanAPI] Parsed with fallback model ${model}`);
+          return res.json({
+            success: true,
+            provider: 'fallback',
+            model,
+            data: normalizeReceipt(parsed, currency)
+          });
+        } catch (e) {
+          lastError = e;
+          console.warn(`[ReceiptScanAPI] Fallback provider failed: ${e.message}`);
         }
-
-        const data = await apiRes.json();
-        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (!rawText) throw new Error('No candidate content returned');
-
-        const cleaned = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
-        const parsed = JSON.parse(cleaned);
-
-        return res.json({
-          success: true,
-          data: {
-            amount: Math.abs(Number(parsed.amount)) || 0,
-            currency: parsed.currency || currency,
-            date: parsed.date || null,
-            category: parsed.category || 'food_drinks',
-            source: parsed.source || 'cash',
-            merchant: (parsed.merchant || '').trim(),
-            itemsSummary: (parsed.itemsSummary || '').trim(),
-            note: (parsed.note || '').trim() || (parsed.merchant ? `${parsed.merchant}${parsed.itemsSummary ? ` - ${parsed.itemsSummary}` : ''}` : 'Receipt scan'),
-            confidence: Math.min(1, Math.max(0, Number(parsed.confidence) || 0.95))
-          }
-        });
-      } catch (e) {
-        lastError = e;
       }
     }
 

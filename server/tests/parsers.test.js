@@ -477,8 +477,27 @@ Transaction Date 12 November 2026, 10:00 WIB`
   }
 
 
+  // Test 18: Shared AI provider helpers (fallback JSON parsing & amount coercion)
+  {
+    const { coerceAmount, parseJsonLoose, getFallbackConfig } = require('../aiProviders');
+
+    assert.strictEqual(coerceAmount('35.520'), 35520, 'Indonesian thousands separator must not become a decimal');
+    assert.strictEqual(coerceAmount('1,234,567'), 1234567, 'Comma thousands separators must be stripped');
+    assert.strictEqual(coerceAmount('Rp 35.520'), 35520, 'Currency prefix must be ignored');
+    assert.strictEqual(coerceAmount('1.234,56'), 1234.56, 'European decimal format must be honoured');
+    assert.strictEqual(coerceAmount(35520), 35520, 'Numeric input must pass through');
+
+    assert.deepStrictEqual(parseJsonLoose('```json\n{"amount":35520}\n```'), { amount: 35520 });
+    assert.deepStrictEqual(parseJsonLoose('here you go: {"amount":1} thanks'), { amount: 1 });
+
+    const fallback = getFallbackConfig();
+    assert.strictEqual(fallback.enabled, Boolean(fallback.apiKey), 'Fallback is enabled only when a key is configured');
+
+    console.log('✓ Test 18 Passed: Fallback Provider JSON & Amount Helpers');
+  }
+
   console.log('\n======================================================');
-  console.log('ALL 17 TEST SUITES COMPLETED WITH 100% SUCCESS RATE!');
+  console.log('ALL 18 TEST SUITES COMPLETED WITH 100% SUCCESS RATE!');
   console.log('======================================================');
 }
 

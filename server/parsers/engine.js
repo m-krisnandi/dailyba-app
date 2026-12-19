@@ -5,6 +5,7 @@ const paypayParser = require('./paypay');
 const ewalletParser = require('./ewallet');
 const globalBanksParser = require('./globalBanks');
 const { aiFallbackParser, heuristicParse } = require('./aiFallback');
+const { getFallbackConfig } = require('../aiProviders');
 
 // 1. Verified Local Deterministic Parsers: strictly local regex, zero AI, 0.001s, zero data leakage
 const VERIFIED_LOCAL_PARSERS = [
@@ -23,7 +24,7 @@ const DYNAMIC_PARSERS = [
 /**
  * Option A (Smart Hybrid) Receipt Parsing Engine:
  * - Bank Jago & Bank Mandiri: Strictly local regex first (never sent to external AI).
- * - E-wallets, Shopee, PayPay, BCA & Global Banks: AI-first (Gemini 3.8 Flash) with regex fallback.
+ * - E-wallets, Shopee, PayPay, BCA & Global Banks: AI-first (Gemini 4 Helium) with regex fallback.
  *
  * @param {Object} email
  * @returns {Promise<import('./types').ParsedTransaction | null>}
@@ -47,9 +48,9 @@ async function parseEmailReceipt(email) {
     }
   }
 
-  // Step 2: For E-wallets, Shopee, and Unverified Providers -> Try AI-first (Gemini 3.8 Flash)
+  // Step 2: For E-wallets, Shopee, and Unverified Providers -> Try AI-first (Gemini 4 Helium)
   const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  if (apiKey) {
+  if (apiKey || getFallbackConfig().enabled) {
     try {
       const aiResult = await aiFallbackParser.parse(email);
       if (aiResult && aiResult.amount > 0) {
