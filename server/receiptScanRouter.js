@@ -6,8 +6,14 @@ const { getFallbackConfig, callFallbackChat, parseJsonLoose, coerceAmount } = re
 const GEMINI_MODELS = ['gemini-4-helium', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'];
 // The web client aborts this request after 25s, so the whole handler must answer before that.
 const REQUEST_BUDGET_MS = 22000;
-const GEMINI_TIMEOUT_MS = 10000;
+const GEMINI_TIMEOUT_MS = 9000;
 const FALLBACK_TIMEOUT_MS = 15000;
+// Gemini rejects burst traffic instantly with 429/503, so a quick retry usually lands on a healthy replica.
+const TRANSIENT_RETRY_WINDOW_MS = 2500;
+
+function isTransientError(err) {
+  return /high demand|overloaded|unavailable|resource_exhausted|\b(429|503)\b/i.test(err?.message || '');
+}
 
 async function callGeminiVision({ apiKey, model, prompt, base64, mimeType, timeoutMs }) {
   const controller = new AbortController();
@@ -168,21 +174,28 @@ Language Requirements:
 
     if (apiKey) {
       for (const model of GEMINI_MODELS) {
-        const budget = Math.min(GEMINI_TIMEOUT_MS, remainingBudget());
-        if (budget < 1500) break;
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          const budget = Math.min(GEMINI_TIMEOUT_MS, remainingBudget());
+          if (budget < 1500) break;
 
-        try {
-          const rawText = await callGeminiVision({ apiKey, model, prompt, base64, mimeType, timeoutMs: budget });
-          const parsed = parseJsonLoose(rawText);
-          return res.json({
-            success: true,
-            provider: 'gemini',
-            model,
-            data: normalizeReceipt(parsed, currency)
-          });
-        } catch (e) {
-          lastError = e;
-          console.warn(`[ReceiptScanAPI] Gemini ${model} failed: ${e.message}`);
+          const attemptStartedAt = Date.now();
+          try {
+            const rawText = await callGeminiVision({ apiKey, model, prompt, base64, mimeType, timeoutMs: budget });
+            const parsed = parseJsonLoose(rawText);
+            return res.json({
+              success: true,
+              provider: 'gemini',
+              model,
+              data: normalizeReceipt(parsed, currency)
+            });
+          } catch (e) {
+            lastError = e;
+            const elapsed = Date.now() - attemptStartedAt;
+            console.warn(`[ReceiptScanAPI] Gemini ${model} attempt ${attempt} failed: ${e.message}`);
+            if (attempt === 2 || !isTransientError(e) || elapsed > TRANSIENT_RETRY_WINDOW_MS) {
+              break;
+            }
+          }
         }
       }
     }
