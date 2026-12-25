@@ -104,3 +104,13 @@ npm run open:ios
 5. **Investasi & Total Kekayaan Bersih (Net Worth)**:
    - Portofolio Reksa Dana, Saham, Crypto, Emas, dan Deposito.
    - Perhitungan otomatis laba/rugi mengambang (*Unrealized P&L*).
+
+## Rilis
+
+Server memasang isi branch `rilis` sendiri, dengan tes, cadangan data, dan pengembalian versi:
+
+```bash
+git push origin HEAD:rilis                                  # 1. server
+ssh vps /var/www/vps-herdr/autodeploy/auto-deploy.sh status # 2. tunggu "dailyba: ... TAYANG <commit>"
+git push origin HEAD:main
+```
